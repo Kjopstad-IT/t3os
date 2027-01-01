@@ -33,6 +33,7 @@ IPXE_URL = "https://github.com/ipxe/ipxe/releases/download/v2.0.0/ipxeboot.tar.g
 IPXE_SHA256 = "01a526d4cc791fc30362259c609d6c506cc64a7bdff51b9a5eb788354e17eee1"
 MAC = r"[0-9a-f]{2}(?:-[0-9a-f]{2}){5}"
 DEFAULT = "set default auto\n"
+OURS = "# Written by netboot.py serve\n"
 
 
 def fail(message):
@@ -138,14 +139,20 @@ def add_ipxe(tftp):
 def build(iso, out, extra=""):
     """Returns the os.stat of the ISO that the files are from."""
     check_extra(extra)
+    iso = iso.resolve()  # it can be our own link from the last time, which goes away below
     source = iso.stat()
-    out.mkdir(parents=True, exist_ok=True)
     www, tftp = out / "www", out / "tftp"
     grub, build_id = out / "grub.cfg", out / "build-id"
-    # Only our own files. The folder can be one that somebody else uses too.
-    for old in (grub, build_id, *(www / name for name in ("boot.ipxe", "vmlinuz", "initrd", "t3os.iso")),
-                *(tftp / name for name in ("snponly.efi", "ipxe.efi", "autoexec.ipxe"))):
-        old.parent.mkdir(exist_ok=True)
+    # Only our own files. The folder can be one that somebody else uses too. autoexec.ipxe is not
+    # here, because for another web server the user writes it.
+    ours = (grub, build_id, *(www / name for name in ("boot.ipxe", "vmlinuz", "initrd", "t3os.iso")),
+            *(tftp / name for name in ("snponly.efi", "ipxe.efi")))
+    for old in ours:
+        # We only make a link to an ISO. A real one is the user's, and can be the one to read now.
+        if old.exists() and not old.is_symlink() and (old.name == "t3os.iso" or old.samefile(iso)):
+            fail(f"{old} is not a file from this script, so it stays. Move it, or use another --out")
+    for old in ours:
+        old.parent.mkdir(parents=True, exist_ok=True)
         if old.is_symlink() or old.exists():
             old.unlink()
     extract(iso, {"/casper/vmlinuz": www / "vmlinuz", "/casper/initrd": www / "initrd",
@@ -242,7 +249,8 @@ def handler(files, menus):
 
 
 def lan_address():
-    """This computer's address on the network with the router. Sends nothing."""
+    """This computer's address on the network that it reaches the internet through. That is usually
+    the home network, but it can be a VPN. Sends nothing."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         try:
             probe.connect(("192.0.2.1", 9))
@@ -256,7 +264,14 @@ def lan_address():
 
 def autoexec(url):
     """What iPXE from tftp/ runs. With no server or no menu, the PC starts from its disk."""
-    return f"#!ipxe\ndhcp && chain {url}/${{netX/mac:hexhyp}}/boot.ipxe ||\nexit 1\n"
+    return f"#!ipxe\n{OURS}dhcp && chain {url}/${{netX/mac:hexhyp}}/boot.ipxe ||\nexit 1\n"
+
+
+def write_autoexec(path, url):
+    if path.exists() and OURS not in path.read_text():
+        fail(f"{path} is your own script, so it stays. Use another --out")
+    path.write_text(autoexec(url))
+    path.chmod(0o644)
 
 
 def serve(out, source, bind, port, erase):
@@ -268,12 +283,14 @@ def serve(out, source, bind, port, erase):
         fail(f"cannot use {bind}:{port}: {error.strerror}")
     server.daemon_threads = True
     url = f"http://{bind}:{server.server_port}"
-    (tftp / "autoexec.ipxe").write_text(autoexec(url))
-    (tftp / "autoexec.ipxe").chmod(0o644)
+    write_autoexec(tftp / "autoexec.ipxe", url)
     mac = erase[0].replace("-", ":") if erase else "MAC-ADDRESS-OF-THE-PC"
     print(f"""
 WARNING: the ISO has the SSH host key of the PC, and the Wi-Fi password, Tailscale key and
-password hash if you gave them. Until you stop this, everyone on this network can download it.
+password hash if you gave them. Until you stop this, everyone who reaches {bind} can download it.
+
+CHECK that {bind} is this computer's address on the network of the PC, and not one of a VPN.
+If it is wrong, press Ctrl-C and name the right one with --bind.
 
 If the PC runs iPXE already:
   dhcp
@@ -318,7 +335,8 @@ def parse(argv):
         command = commands.add_parser(name)
         command.add_argument("iso", nargs="?", type=Path, help="default: the one in stick/.cache")
         command.add_argument("--out", type=Path, default=CACHE / "netboot", help="default: %(default)s")
-    command.add_argument("--bind", type=bind_address, help="address to serve on (default: this computer's on the LAN)")
+    command.add_argument("--bind", type=bind_address, help="this computer's address on the network of the PC (default: the one "
+                         "that it reaches the internet with, which can be a VPN)")
     command.add_argument("--port", type=int, default=8080, help="default: %(default)s")
     command.add_argument("--erase-once", type=mac_address, action="append", default=[], metavar="MAC",
                          help="for a PC without a screen: the next start of this PC from the network ERASES its "

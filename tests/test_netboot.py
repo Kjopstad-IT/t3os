@@ -87,7 +87,7 @@ class MenuTests(Quiet):
                 self.stops("unexpected entry", menu, "", grub().replace(old, new))
 
     def test_plain_pxe_starts_the_menu_or_the_disk(self):
-        self.assertEqual(netboot.autoexec("http://192.0.2.1:8080"), "#!ipxe\n"
+        self.assertEqual(netboot.autoexec("http://192.0.2.1:8080"), "#!ipxe\n# Written by netboot.py serve\n"
                          "dhcp && chain http://192.0.2.1:8080/${netX/mac:hexhyp}/boot.ipxe ||\nexit 1\n")
 
 
@@ -145,6 +145,55 @@ class BuildTests(Quiet):
                 iso.unlink()
                 subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-R", "-o", iso, tree], check=True, capture_output=True)
                 self.stops("is not a t3os ISO", netboot.build, iso, out)
+
+    def build(self, iso, out):
+        """netboot.build, with an ISO that is not a real one."""
+        def extract(_, files):
+            for source, target in files.items():
+                target.write_text(grub() if source.endswith("grub.cfg") else "x")
+
+        with mock.patch.object(netboot, "add_ipxe"), mock.patch.object(netboot, "extract", extract):
+            netboot.build(iso, out)
+
+    def test_never_deletes_the_iso(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out, iso = Path(tmp, "out"), Path(tmp, "t3os-1.iso")
+            (out / "www").mkdir(parents=True)
+            link = Path(tmp, "link")
+            link.symlink_to(out)
+            # The ISO is in the folder for the files: by its name, by another name of the folder, and
+            # where another of our files goes. The last one is there, but it is not the input.
+            iso.write_text("the iso")
+            for folder, name, given in ((out, "www/t3os.iso", None), (link, "www/t3os.iso", None),
+                                        (out, "www/vmlinuz", None), (out, "www/t3os.iso", iso)):
+                with self.subTest(folder=folder.name, name=name):
+                    (out / "www/boot.ipxe").write_text("the last build")
+                    file = out / name
+                    file.write_text("the iso")
+                    self.stops("is not a file from this script", self.build, given or folder / name, out)
+                    self.assertEqual(file.read_text(), "the iso")
+                    self.assertEqual((out / "www/boot.ipxe").read_text(), "the last build")
+                    file.unlink()
+            # Our own link from the last build is good as the input.
+            self.build(iso, out)
+            for given in (out / "www/t3os.iso", link / "www/t3os.iso", netboot.find_iso(out / "www/t3os.iso")):
+                self.build(given, out)
+                self.assertEqual(iso.read_text(), "the iso")
+                self.assertEqual((out / "www/t3os.iso").resolve(), iso.resolve())
+
+    def test_the_script_of_the_user_stays(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out, iso = Path(tmp, "out"), Path(tmp, "t3os-1.iso")
+            iso.touch()
+            self.build(iso, out)
+            script = out / "tftp/autoexec.ipxe"
+            netboot.write_autoexec(script, "http://192.0.2.1:8080")
+            netboot.write_autoexec(script, "http://192.0.2.1:8081")  # ours, so serve replaces it
+            self.assertEqual(script.read_text(), netboot.autoexec("http://192.0.2.1:8081"))
+            script.write_text("#!ipxe\nmine\n")
+            self.build(iso, out)
+            self.stops("is your own script", netboot.write_autoexec, script, "http://192.0.2.1:8080")
+            self.assertEqual(script.read_text(), "#!ipxe\nmine\n")
 
     @unittest.skipUnless(shutil.which("cpio"), "needs cpio")
     def test_the_installer_gets_no_network(self):

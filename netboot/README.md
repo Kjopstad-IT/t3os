@@ -17,7 +17,7 @@ It uses the same ISO as the USB drive, and the same installer. Only the way to t
   disk, first disconnect the other disks, or turn them off in the firmware setup.
 - **A home network that you trust.** The ISO holds the SSH host key of the PC. If you set them, it
   also holds the Wi-Fi password, the Tailscale key and the password hash. HTTP does not encrypt
-  them. While the server runs, everyone on the network can download the ISO. Nothing proves to
+  them. While the server runs, everyone who can reach it can download the ISO. Nothing proves to
   the PC that the files are yours. Do not do this on an office or guest network.
 
 ## Install
@@ -34,11 +34,19 @@ It uses the same ISO as the USB drive, and the same installer. Only the way to t
    netboot/netboot.py serve
    ```
 
-   It uses port 8080 of this computer's address on the home network, and no other network. It
-   sends four files only, and lists nothing. `--bind` and `--port` change the address.
+   **Check the address that it prints.** It must be this computer's address on the network of the
+   PC. `serve` takes the address that this computer reaches the internet with, and with a VPN or
+   several networks that can be the wrong one. Then name the right one: `--bind <address>`.
+   `--port` changes the port, which is 8080.
 
-   Each firewall on this computer must allow TCP 8080. Step 3 also needs UDP 67, 69 and 4011, and
-   the UDP ports that TFTP picks. Undo that after the install.
+   It sends four files only, and lists nothing. But it answers everyone who can reach that address,
+   also from another network that is routed to yours, such as a VPN or a guest network. Only a
+   firewall limits that. So allow these ports only from the network of the PC, and remove the
+   rules after the install:
+
+   - TCP 8080, for the ISO. Limit this one to the addresses of that network.
+   - For `dnsmasq` in step 3: UDP 67, 69 and 4011, and the UDP ports that TFTP picks. Limit these
+     to the network card, because a PC that asks for an address does not have one yet.
 
 3. **Tell the PC where the files are.** `serve` prints the exact commands.
 
@@ -117,7 +125,8 @@ stick/.cache/netboot/
 ```
 
 `t3os.iso` is a link to the ISO. `boot.ipxe` finds the other files next to itself, so the address and
-the folder do not matter. Write `autoexec.ipxe` into the TFTP folder:
+the folder do not matter. Write `autoexec.ipxe` into the TFTP folder. `build` never changes it, and
+`serve` stops when it finds one that is not its own:
 
 ```
 #!ipxe
