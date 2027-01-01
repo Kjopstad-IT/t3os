@@ -1,0 +1,44 @@
+#!ipxe
+# The network boot menu. netboot.py fills in the @...@ values from the GRUB menu of the ISO, so
+# both menus start the installer with the same flags.
+#
+# All files come from the folder that this script came from. Linux gets its address again with
+# DHCP, downloads the ISO into memory and mounts it on /cdrom, like the USB drive. Use iso-url=
+# and not url=, which also makes cloud-init download the ISO. Without initramfs_options, the ISO
+# can use less than half of the memory, and one with a package layer does not fit in 8 GB. Not
+# a percentage: Linux reads it before it knows all of the memory.
+#
+# `local` ends iPXE with an error on purpose: after a success, UEFI may stop at its own menu.
+set base ${cwduri}
+set args ip=dhcp BOOTIF=01-${netX/mac:hexhyp} iso-url=${base}t3os.iso initramfs_options=size=@SIZE@m
+
+# `netboot.py serve` changes this line: `local` for a PC that already has the ISO, and `erase`
+# for one start after --erase-once. Nothing else makes ERASE start by itself.
+set default auto
+
+menu t3os from the network
+item auto @AUTO_TITLE@
+item erase @ERASE_TITLE@
+item local Start from the disk of this PC
+choose --default ${default} --timeout 10000 entry || goto local
+goto ${entry}
+
+:auto
+kernel ${base}vmlinuz initrd=initrd @AUTO_ARGS@ || goto failed
+goto start
+
+:erase
+kernel ${base}vmlinuz initrd=initrd @ERASE_ARGS@ || goto failed
+goto start
+
+:start
+initrd --name initrd ${base}initrd || goto failed
+echo Starting t3os. First it downloads the installer, which can take a few minutes.
+boot || goto failed
+
+:failed
+echo Could not start the installer. Nothing was erased. Starting from the disk in 10 seconds.
+sleep 10
+
+:local
+exit 1
