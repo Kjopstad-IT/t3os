@@ -77,6 +77,8 @@ It uses the same ISO as the USB drive, and the same installer. Only the way to t
    download the ISO. Go on as after a USB install, with `stick/find.sh` or `stick/wait.sh`. To
    remove the files, delete `stick/.cache/netboot` and the ISO.
 
+   `serve` keeps the ISO that it started with. After a new `stick/build.sh`, start it again.
+
 ## What if the PC always starts from the network?
 
 It does not install again and again:
@@ -96,7 +98,7 @@ the PC, and a PC that always starts from the network stops at the installer.
 | You see | Do |
 |---|---|
 | The PC finds no boot file | Is `dnsmasq` running, with the right MAC address? Does the firewall allow it? |
-| iPXE starts, but finds no network card | Use the drivers of iPXE, not those of the firmware: in the `dnsmasq` command, write `ipxe.efi` for `snponly.efi` |
+| iPXE starts, but finds no network card | Use the drivers of iPXE, not those of the firmware: in the `dnsmasq` command, write `ipxe.efi` for `snponly.efi`, both times |
 | `Security Violation` or `Access Denied` | Turn Secure Boot off |
 | `No space left on device`, or `Unable to find a live file system on the network` | The PC has too little memory, or the download broke. Restart it. Build with `T3OS_LAYER=none` for a smaller ISO |
 | A yellow screen with a code | The installer stopped before it erased anything. Do what the screen says |
@@ -123,7 +125,17 @@ dhcp && chain http://SERVER/FOLDER/boot.ipxe ||
 exit 1
 ```
 
-Everyone who can reach that server can download the ISO. Run `build` again after each new ISO.
+Everyone who can reach that server can download the ISO. Run `build` again after each new ISO, and
+do not build while a PC downloads.
+
+Only your user can read these files and the ISO, because of the secrets in them. A web server that
+runs as another user gets `403`. Do not open `stick/.cache` for it. Copy the files to a folder that
+only that user can read, here `www-data`, and delete them after the install:
+
+```sh
+sudo install -d -o www-data -m 500 /srv/t3os
+sudo install -o www-data -m 400 stick/.cache/netboot/www/* /srv/t3os/
+```
 
 ## How it works
 

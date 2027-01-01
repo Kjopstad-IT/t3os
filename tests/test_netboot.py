@@ -167,7 +167,10 @@ class ServerTests(Quiet):
             (www / name).write_text(f"this is {name}")
         Path(tmp.name, "secret").write_text("secret")
         (www / "other").write_text("other")
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), netboot.handler(www, netboot.Menus(menu(), [PC])))
+        self.www, files = www, netboot.open_files(www, (www / "t3os.iso").stat())
+        for file in files.values():
+            self.addCleanup(file.close)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), netboot.handler(files, netboot.Menus(menu(), [PC])))
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -193,6 +196,14 @@ class ServerTests(Quiet):
         for path in ("/", "/other", "/../secret", "/%2e%2e/secret", f"/{PC}/", f"/{PC}/../../secret", "/x/vmlinuz", "/vmlinuz?x"):
             with self.subTest(path=path):
                 self.assertEqual(self.get(path)[0], 404)
+
+    def test_a_new_iso_does_not_mix_with_the_old_files(self):
+        old = (self.www / "t3os.iso").stat()
+        for name in ("vmlinuz", "initrd", "t3os.iso"):  # as stick/build.sh and netboot.py do it
+            (self.www / "new").write_text("for another PC")
+            (self.www / "new").replace(self.www / name)
+            self.assertEqual(self.get(f"/{name}"), (200, f"this is {name}"))
+        self.stops("the ISO changed", netboot.open_files, self.www, old)
 
     def test_erases_once_and_installs_once(self):
         self.assertEqual(self.starts(OTHER), ["auto"])  # another PC does not use it up

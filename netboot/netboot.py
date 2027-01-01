@@ -17,7 +17,6 @@ import hashlib
 import ipaddress
 import os
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -121,6 +120,7 @@ def add_ipxe(tftp):
     archive = CACHE / "ipxeboot-2.0.0.tar.gz"
     if not archive.is_file():
         part = archive.with_suffix(".part")
+        CACHE.mkdir(exist_ok=True)  # not there when the ISO was built somewhere else
         if subprocess.run(["curl", "-fsSL", "--connect-timeout", "30", "-o", str(part), IPXE_URL]).returncode:
             print("netboot: WARNING: could not download iPXE. A PC cannot start with plain PXE. Run this again "
                   "to try again", file=sys.stderr)
@@ -136,7 +136,9 @@ def add_ipxe(tftp):
 
 
 def build(iso, out, extra=""):
+    """Returns the os.stat of the ISO that the files are from."""
     check_extra(extra)
+    source = iso.stat()
     out.mkdir(parents=True, exist_ok=True)
     www, tftp = out / "www", out / "tftp"
     grub, build_id = out / "grub.cfg", out / "build-id"
@@ -149,10 +151,11 @@ def build(iso, out, extra=""):
     extract(iso, {"/casper/vmlinuz": www / "vmlinuz", "/casper/initrd": www / "initrd",
                   "/boot/grub/grub.cfg": grub, "/t3os/build-id": build_id})
     add_offline(www / "initrd")
-    (www / "boot.ipxe").write_text(menu(grub.read_text(), iso.stat().st_size, extra))
+    (www / "boot.ipxe").write_text(menu(grub.read_text(), source.st_size, extra))
     (www / "t3os.iso").symlink_to(iso)
     add_ipxe(tftp)
     print(f"netboot: {out} is ready, from {iso.name} (build {build_id.read_text().strip()})")
+    return source
 
 
 class Menus:
@@ -180,7 +183,16 @@ class Menus:
             self.installed.add(pc)
 
 
-def handler(www, menus):
+def open_files(www, source):
+    """Keeps the files of one build open. Otherwise a PC could get the kernel of this build and the
+    ISO of the next one, for another PC, when somebody runs stick/build.sh while this serves."""
+    files = {name: open(www / name, "rb") for name in ("vmlinuz", "initrd", "t3os.iso")}
+    if not os.path.samestat(os.fstat(files["t3os.iso"].fileno()), source):
+        fail("the ISO changed just now. Run this again")
+    return files
+
+
+def handler(files, menus):
     class Handler(BaseHTTPRequestHandler):
         timeout = 60  # a PC that was turned off does not keep its download open
 
@@ -195,13 +207,11 @@ def handler(www, menus):
                 self.answer(len(body := menus.script(entry)))
                 self.wfile.write(body)
                 return self.say(f"{pc}: menu, starts {entry!r} by itself")
-            try:
-                source = open(www / name, "rb")
-            except OSError:
-                return self.send_error(404)
-            with source:
-                self.answer(os.fstat(source.fileno()).st_size)
-                shutil.copyfileobj(source, self.wfile, 1 << 20)
+            file, sent = files[name].fileno(), 0  # several PCs can read it at the same time
+            self.answer(os.fstat(file).st_size)
+            while block := os.pread(file, 1 << 20, sent):
+                self.wfile.write(block)
+                sent += len(block)
             self.say(f"{pc}: sent {name}")
             if name == "t3os.iso":
                 menus.sent_iso(pc)
@@ -249,10 +259,11 @@ def autoexec(url):
     return f"#!ipxe\ndhcp && chain {url}/${{netX/mac:hexhyp}}/boot.ipxe ||\nexit 1\n"
 
 
-def serve(out, bind, port, erase):
+def serve(out, source, bind, port, erase):
     www, tftp = out / "www", out / "tftp"
+    menus = Menus((www / "boot.ipxe").read_text(), erase)
     try:
-        server = ThreadingHTTPServer((bind, port), handler(www, Menus((www / "boot.ipxe").read_text(), erase)))
+        server = ThreadingHTTPServer((bind, port), handler(open_files(www, source), menus))
     except OSError as error:
         fail(f"cannot use {bind}:{port}: {error.strerror}")
     server.daemon_threads = True
@@ -271,7 +282,8 @@ If the PC runs iPXE already:
 If it starts with plain PXE (UEFI), run this in another terminal. The router stays as it is:
   sudo dnsmasq --no-daemon --conf-file=/dev/null --leasefile-ro --port=0 --user={os.environ.get("USER", "nobody")} \\
     --dhcp-range={bind},proxy --dhcp-host={mac},set:t3os --dhcp-ignore='tag:!t3os' \\
-    --pxe-service=x86-64_EFI,t3os,snponly.efi --enable-tftp --tftp-root='{tftp}'
+    --pxe-service=x86-64_EFI,t3os,snponly.efi --pxe-service=BC_EFI,t3os,snponly.efi \\
+    --enable-tftp --tftp-root='{tftp}'
 
 Serving {url}. Press Ctrl-C when the PC has restarted after the install.""", flush=True)
     for pc in erase:
@@ -318,9 +330,9 @@ def main(argv=None):
     options = parse(argv)
     os.umask(0o077)
     bind = options.command == "serve" and (options.bind or lan_address())
-    build(find_iso(options.iso), options.out.resolve(), os.environ.get("EXTRA_CMDLINE", ""))
+    source = build(find_iso(options.iso), options.out.resolve(), os.environ.get("EXTRA_CMDLINE", ""))
     if options.command == "serve":
-        serve(options.out.resolve(), bind, options.port, options.erase_once)
+        serve(options.out.resolve(), source, bind, options.port, options.erase_once)
 
 
 if __name__ == "__main__":
